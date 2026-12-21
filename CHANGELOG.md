@@ -4,6 +4,10 @@ All notable changes to `wiring-harness` are documented here.
 
 ## Unreleased
 
+- Add a 5-digit master key to the PIN gate (`portfolio/pin/_master`). The keypad takes four digits and asks for a
+  fifth only when they match the key's first four. Once the key exists, sites still on the placeholder `0000` open
+  with it alone. Guesses are now judged one at a time. See `docs/pin-gate.md`.
+
 - Make `pin_gate.py` importable and runnable on Windows: the state-file lock uses `msvcrt` where `fcntl` does not exist, and the
   state file defaults to `%LOCALAPPDATA%\wiring-harness\pin-gate.json` there.
 - Fix the PIN gate failing every check as a system unit: its default `PATH` lacks `~/.local/bin`, so it could not run

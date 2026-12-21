@@ -15,15 +15,9 @@ Mark items `[x]` when complete and move them to Done.
   together, with rollback on a failed cutover. Run `--dry-run` first, then reboot once to prove sites still take their
   PIN and the Auto Pass `/daemon` page opens with auto-pass locked. Done when that reboot test passes. See
   `docs/pin-gate.md` ("Surviving a reboot").
-- [ ] [manual:2026-11-20] **Change the 16 default PINs** — every `pin = true` site still
-  uses the placeholder `0000`. Open each site, use **Change PIN** on its keypad, and
-  pick a PIN that `pin_gate.py` accepts (no repeats or runs). Needs the auto-pass daemon
-  unlocked and `writable_paths` for `portfolio/pin/*` in the local allowlist. Done when
-  `auto-pass provision-get --db infra portfolio/pin/<site>` no longer returns `0000` for
-  any site. See `docs/pin-gate.md`.
 - [ ] [manual:2026-11-20] **Enforce no-reuse for PINs** — rotation is live (180 days, 30-day
-  warning) but reusing the current PIN is still allowed (`WH_PIN_ALLOW_REUSE`). Once the
-  16 placeholder PINs have been changed, set `WH_PIN_ALLOW_REUSE=no` and decide whether to
+  warning) but reusing the current PIN is still allowed (`WH_PIN_ALLOW_REUSE`). Once sites have
+  PINs of their own, set `WH_PIN_ALLOW_REUSE=no` and decide whether to
   also refuse older PINs (needs a salted-hash history in the gate's state file).
 
 - [ ] [manual:2026-10-15] **Ask GitHub Support to purge pre-rewrite commits** — this
@@ -38,3 +32,6 @@ Mark items `[x]` when complete and move them to Done.
 ## In Progress
 
 ## Done
+
+- [x] [manual:2026-11-30] **Add per-page PINs beside the master key** — every PIN site was given its own random
+  4-digit PIN in the vault (distinct, not weak, none equal to the master key's first four). See `docs/pin-gate.md`.

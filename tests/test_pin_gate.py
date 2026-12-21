@@ -1010,5 +1010,211 @@ class ServerTests(unittest.TestCase):
         self.assertNotIn("0007", text)
 
 
+MASTER = "73915"
+MASTER_ENTRY = "portfolio/pin/_master"
+PLACEHOLDERS = {"portfolio/pin/app": "0000", "portfolio/pin/docs": "0000", MASTER_ENTRY: MASTER}
+
+
+class MasterKeyTests(unittest.TestCase):
+    seal_key: bytes | None = None
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.clock = Clock()
+        self.secrets = FakeSecrets(dict(PLACEHOLDERS))
+        self.gate, self.notifier = make_gate(self.tmp, self.clock, self.secrets, seal_key=self.seal_key)
+        self.gate.master_entry = MASTER_ENTRY
+        self.gate.sync_sealed()
+        self.site = self.gate.sites["app"]
+
+    def unlock(self, digit: str = MASTER[4], ip: str = "10.0.0.1", site=None):
+        site = site or self.site
+        outcome, _, ticket = self.gate.attempt(site, ip, MASTER[:4])
+        self.assertEqual(outcome, "more")
+        return self.gate.finish_master(site, ip, ticket, digit)
+
+    def valid(self, cookie: str, name: str = "app") -> bool:
+        return self.gate.has_valid_cookie(self.gate.sites[name], f"__Host-pin={cookie}")
+
+    def test_the_prefix_then_the_fifth_digit_opens_every_site(self) -> None:
+        for name in ("app", "docs"):
+            outcome, _, cookie = self.unlock(site=self.gate.sites[name])
+            self.assertEqual(outcome, "ok")
+            self.assertTrue(self.valid(cookie, name))
+
+    def test_the_cookie_opens_only_the_site_it_was_issued_for(self) -> None:
+        self.assertFalse(self.valid(self.unlock()[2], "docs"))
+
+    def test_the_placeholder_no_longer_opens_anything_or_keeps_a_session(self) -> None:
+        self.assertEqual(self.gate.attempt(self.site, "10.0.0.1", "0000")[0], "wrong")
+        old = pin_gate.make_cookie_value(
+            self.gate.seal.cookie_key() if self.gate.seal else KEY,
+            "app",
+            self.gate.seal.verifier_for("app") if self.gate.seal else "0000",
+            int(self.clock()) + 100,
+        )
+        self.assertFalse(self.valid(old))
+
+    def test_the_prefix_alone_unlocks_nothing_and_is_not_counted(self) -> None:
+        for _ in range(10):
+            self.assertEqual(self.gate.attempt(self.site, "10.0.0.1", MASTER[:4])[0], "more")
+        self.assertEqual(self.gate.lockouts.store.snapshot()["ips"], {})
+
+    def test_five_digits_typed_at_once_are_wrong(self) -> None:
+        self.assertEqual(self.gate.attempt(self.site, "10.0.0.1", MASTER)[0], "wrong")
+
+    def test_a_wrong_prefix_never_asks_for_a_fifth_digit(self) -> None:
+        self.assertEqual(self.gate.attempt(self.site, "10.0.0.1", "7390")[0], "wrong")
+
+    def test_wrong_fifth_digits_lock_the_site(self) -> None:
+        for digit in ("0", "1", "2"):
+            self.assertEqual(self.unlock(digit)[0], "wrong")
+        self.assertEqual(self.gate.attempt(self.site, "10.0.0.1", MASTER[:4])[0], "locked")
+        self.assertEqual([(e.kind, e.key) for e in self.notifier.events], [("site", "app")])
+
+    def test_tickets_gathered_before_a_lock_are_useless_during_it(self) -> None:
+        tickets = [self.gate.attempt(self.site, "10.0.0.1", MASTER[:4])[2] for _ in range(4)]
+        for ticket in tickets[:3]:
+            self.gate.finish_master(self.site, "10.0.0.1", ticket, "0")
+        self.assertEqual(self.gate.finish_master(self.site, "10.0.0.1", tickets[3], MASTER[4])[0], "locked")
+
+    def test_parallel_fifth_digits_cannot_outrun_the_lock(self) -> None:
+        tickets = [self.gate.attempt(self.site, "10.0.0.1", MASTER[:4])[2] for _ in range(10)]
+        results: list[str] = []
+        threads = [
+            threading.Thread(
+                target=lambda t=ticket, d=str(n): results.append(
+                    self.gate.finish_master(self.site, "10.0.0.1", t, d)[0]
+                )
+            )
+            for n, ticket in enumerate(tickets)
+            if str(n) != MASTER[4]
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual((results.count("wrong"), results.count("locked")), (3, 6))
+
+    def test_a_ticket_works_once_for_one_site_and_client_and_expires(self) -> None:
+        def ticket() -> str:
+            return self.gate.attempt(self.site, "10.0.0.1", MASTER[:4])[2]
+
+        used = ticket()
+        self.assertEqual(self.gate.finish_master(self.site, "10.0.0.1", used, MASTER[4])[0], "ok")
+        self.assertEqual(self.gate.finish_master(self.site, "10.0.0.1", used, MASTER[4])[0], "stale")
+        self.assertEqual(self.gate.finish_master(self.site, "10.0.0.2", ticket(), MASTER[4])[0], "stale")
+        self.assertEqual(self.gate.finish_master(self.gate.sites["docs"], "10.0.0.1", ticket(), MASTER[4])[0], "stale")
+        late = ticket()
+        self.clock.now += pin_gate.FIFTH_DIGIT_SECONDS
+        self.assertEqual(self.gate.finish_master(self.site, "10.0.0.1", late, MASTER[4])[0], "stale")
+        self.assertEqual(self.gate.finish_master(self.site, "10.0.0.1", "made-up", MASTER[4])[0], "stale")
+
+    def test_a_site_with_its_own_pin_accepts_both(self) -> None:
+        self.secrets.values["portfolio/pin/app"] = "4821"
+        self.gate.sync_sealed()
+        self.assertEqual(self.gate.attempt(self.site, "10.0.0.1", "4821")[0], "ok")
+        self.assertEqual(self.unlock()[0], "ok")
+
+    def test_the_master_key_is_not_expired_by_rotation(self) -> None:
+        self.gate.rotation.ensure(["app", "docs"])
+        self.clock.now += 400 * DAY
+        self.assertEqual(self.gate.send_rotation_notices(), 0)
+        outcome, _, cookie = self.unlock()
+        self.assertEqual(outcome, "ok")
+        self.assertTrue(self.valid(cookie))
+
+    def test_the_change_page_cannot_be_used_on_a_placeholder_site(self) -> None:
+        self.assertFalse(self.gate.offers_change(self.site))
+        for current in ("0000", MASTER[:4]):
+            self.assertEqual(self.gate.change_pin(self.site, "10.0.0.1", current, "7305", "7305")[0], "wrong")
+        self.assertEqual(self.secrets.values["portfolio/pin/app"], "0000")
+
+    def test_changing_the_master_in_the_vault_ends_its_sessions(self) -> None:
+        cookie = self.unlock()[2]
+        self.secrets.values[MASTER_ENTRY] = "58203"
+        self.gate.sync_sealed()
+        self.assertFalse(self.valid(cookie))
+
+    def test_two_steps_over_http_without_echoing_the_digits(self) -> None:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), pin_gate.make_handler(self.gate))
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def request(method: str, path: str, body: str | None = None, cookie: str = ""):
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+            headers = {
+                "X-Pin-Site": "app",
+                "X-Forwarded-For": "10.0.0.1",
+                "Host": "app.test",
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": cookie,
+            }
+            conn.request(method, path, body=body, headers=headers)
+            response = conn.getresponse()
+            return response, response.read().decode()
+
+        _, keypad = request("GET", "/_pin/unlock?next=/dash")
+        self.assertNotIn("Change PIN", keypad)
+        self.assertNotIn('name="digit"', keypad)
+        change, _ = request("GET", "/_pin/change?next=/dash")
+        self.assertEqual(change.status, 303)
+        step, page = request("POST", "/_pin/unlock", f"pin={MASTER[:4]}&next=/dash")
+        self.assertEqual(step.status, 200)
+        self.assertIsNone(step.getheader("Set-Cookie"))
+        self.assertIn('name="digit"', page)
+        self.assertNotIn(MASTER[:4], page.split('name="ticket"')[0])
+        ticket = page.split('name="ticket" value="')[1].split('"')[0]
+        done, _ = request("POST", "/_pin/unlock", f"ticket={ticket}&digit={MASTER[4]}&next=/dash")
+        self.assertEqual((done.status, done.getheader("Location")), (303, "/dash"))
+        cookie = done.getheader("Set-Cookie").split(";")[0]
+        self.assertEqual(request("GET", "/_pin/verify", cookie=cookie)[0].status, 204)
+        again, page = request("POST", "/_pin/unlock", f"ticket={ticket}&digit={MASTER[4]}&next=/dash")
+        self.assertEqual(again.status, 401)
+        self.assertIn("took too long", page)
+
+
+class SealedMasterKeyTests(MasterKeyTests):
+    seal_key = SEAL_KEY
+
+    def test_it_works_with_the_vault_locked_and_stores_no_digits(self) -> None:
+        self.secrets.locked = True
+        self.assertEqual(self.unlock()[0], "ok")
+        text = json.dumps(self.gate.lockouts.store.snapshot()["verifiers"])
+        self.assertNotIn(MASTER[:4], [record["v"] for record in json.loads(text).values()])
+        self.assertNotIn(f'"{MASTER}"', text)
+
+
+class NoMasterKeyTests(unittest.TestCase):
+    def test_a_missing_or_malformed_master_changes_nothing(self) -> None:
+        class Denying(FakeSecrets):
+            def get(self, entry: str) -> str:
+                if entry not in self.values:
+                    raise pin_gate.SecretError("no such entry", "denied")
+                return super().get(entry)
+
+        for number, extra in enumerate(({}, {MASTER_ENTRY: "1234"})):
+            for seal_key in (None, SEAL_KEY):
+                with self.subTest(extra=extra, sealed=bool(seal_key)), tempfile.TemporaryDirectory() as tmp:
+                    values = {"portfolio/pin/app": "0000", **extra}
+                    gate, _ = make_gate(Path(tmp), Clock(), Denying(values), seal_key=seal_key)
+                    gate.master_entry = MASTER_ENTRY
+                    gate.sync_sealed()
+                    self.assertEqual(gate.attempt(gate.sites["app"], "10.0.0.1", "0000")[0], "ok")
+
+    def test_a_locked_vault_fails_closed_without_a_sealed_key(self) -> None:
+        class Locked(FakeSecrets):
+            def get(self, entry: str) -> str:
+                raise pin_gate.SecretError("locked", "locked")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gate, _ = make_gate(Path(tmp), Clock(), Locked())
+            gate.master_entry = MASTER_ENTRY
+            with self.assertRaises(pin_gate.SecretError):
+                gate.attempt(gate.sites["app"], "10.0.0.1", "0000")
+
 if __name__ == "__main__":
     unittest.main()
