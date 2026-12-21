@@ -1,6 +1,6 @@
 # PIN gate
 
-A site in `services.toml` can ask for a 4-digit PIN before the shared Caddy serves it. The PIN is a
+A site in `services.toml` can ask for a 4-digit PIN (or the 5-digit [master key](#master-key)) before the shared Caddy serves it. The PIN is a
 convenience lock on top of the shared mTLS requirement, not a replacement for it: 10,000 PINs are easy
 to enumerate, so the gate is built around lockouts.
 
@@ -53,6 +53,31 @@ They are read from the `infra` vault (`WH_PIN_VAULT` overrides) through the auto
 the service after changing one for it to take effect at once. Create the entries once with `auto-pass set`
 (see `auto-pass set --help`); do not paste a PIN into a shell argument. After that, PINs change from the keypad's
 Change PIN page.
+
+## Master key
+
+One 5-digit key can open every PIN site. It lives in the same vault as the PINs, as `portfolio/pin/_master`
+(`WH_PIN_MASTER_ENTRY`; `_` cannot start a site name, so it never collides with one). The existing
+`portfolio/pin/*` read grant covers it.
+
+- The keypad still takes **four digits**. Only when they equal the master key's first four does the gate show a
+  second step, **Enter the 5th digit**. Five digits typed into the first step are simply wrong.
+- The second step carries a single-use ticket (60 seconds, bound to the site and client address), not the digits.
+- The first step is neither a success nor a counted failure. A wrong fifth digit counts toward both lockouts, and
+  guesses are judged one at a time so parallel requests cannot outrun a lock.
+- Once a master key is available, a site whose own PIN is still the placeholder `0000` opens **only** with the master
+  key: `0000` is refused, its sessions end, and it has no Change PIN link and no rotation notices. A site with a PIN
+  of its own accepts that PIN or the master key. To give a site its own key now, set it in the vault; the gate picks
+  it up within an hour or at restart.
+- Master sessions use the site's TTL and are not subject to PIN rotation. Changing the entry in the vault signs them
+  all out.
+- Without a master entry (or with one that is not five digits) nothing changes. In sealed mode the gate learns the
+  key from the vault at start and hourly, so create the entry, unlock auto-pass, then restart the gate
+  (`scripts/activate_master_key.sh` does the last two steps and checks the result).
+
+The second step tells a guesser that the first four digits were right, after which only ten keys remain. The
+master key is therefore no stronger than a 4-digit PIN, and it opens every site: the lockouts and mTLS are what
+protect it.
 
 ## Surviving a reboot: the sealed key
 

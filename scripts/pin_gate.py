@@ -5,6 +5,11 @@ A registry entry with ``pin = true`` gets a Caddy ``forward_auth`` to this
 service. Each site has its own 4-digit PIN, kept in KeePassXC and read through
 the auto-pass provisioning daemon; nothing secret is stored in this repository.
 
+A 5-digit master key, when configured, opens every site. The keypad still takes
+four digits; only when they match the master key's first four does it ask for
+the fifth. Once a master key exists, a site still on the placeholder PIN opens
+with the master key alone.
+
 Because 10,000 PINs are cheap to enumerate, the gate is built around lockouts:
 
 * per site: too many wrong PINs lock that site, whoever asked;
@@ -33,6 +38,7 @@ import logging.handlers
 import math
 import os
 import re
+import secrets as tokens
 import shutil
 import subprocess
 import sys
@@ -80,6 +86,15 @@ DEFAULT_PORT = 8781
 DEFAULT_TTL_HOURS = 12.0
 COOKIE_NAME = "__Host-pin"
 PIN_RE = re.compile(r"\d{4}\Z")
+MASTER_PIN_RE = re.compile(r"\d{5}\Z")
+PLACEHOLDER_PIN = "0000"  # "no PIN of its own": refused once a master key is available
+MASTER_ENTRY = "portfolio/pin/_master"
+# Fingerprint names in the state file. Site names cannot start with "_", so these never collide.
+MASTER_NAME = "_master"
+MASTER_PREFIX_NAME = "_master-prefix"
+FIFTH_DIGIT_SECONDS = 60
+MASTER_ABSENT_CACHE_SECONDS = 60
+MAX_PENDING = 64
 SITE_RE = re.compile(r"[a-z0-9][a-z0-9_-]*\Z")
 UNLOCK_PATH = "/_pin/unlock"
 CHANGE_PATH = "/_pin/change"
@@ -733,6 +748,26 @@ class SiteSecret:
     signing_key: str
 
 
+@dataclass(frozen=True)
+class MasterSecret:
+    """The 5-digit master key: its first four digits earn the prompt for the fifth."""
+
+    matches_prefix: Callable[[str], bool]
+    matches: Callable[[str], bool]
+    binder: str
+    signing_key: str
+
+
+@dataclass(frozen=True)
+class Pending:
+    """A correct master prefix waiting for its fifth digit."""
+
+    site: str
+    ip: str
+    prefix: str
+    expires: float
+
+
 class Gate:
     def __init__(
         self,
@@ -744,8 +779,15 @@ class Gate:
         clock=time.time,
         rotation: Rotation | None = None,
         seal: Seal | None = None,
+        master_entry: str | None = None,
     ) -> None:
         self.seal = seal
+        self.master_entry = master_entry
+        self._master_absent_until = 0.0
+        self._pending: dict[str, Pending] = {}
+        # One guess at a time: otherwise parallel requests all pass the lock check before any is counted,
+        # which with only ten possible fifth digits would let all of them be tried at once.
+        self._attempt_lock = threading.RLock()
         self.rotation = rotation or Rotation(lockouts.store, RotationPolicy(), clock)
         self.sites = sites
         self.secrets = secrets
@@ -775,25 +817,101 @@ class Gate:
 
         return SiteSecret(vault_match, pin, key)
 
+    def _master(self) -> MasterSecret | None:
+        """The master key, or None when there is none to check against.
+
+        With a sealed key only the stored fingerprints count, so a missing master never sends a
+        request to the vault; ``sync_sealed`` is what picks a new one up.
+        """
+        if not self.master_entry:
+            return None
+        if self.seal is not None:
+            seal = self.seal
+            full = seal.verifier_for(MASTER_NAME)
+            prefix = seal.verifier_for(MASTER_PREFIX_NAME)
+            if not full or not prefix:
+                return None
+
+            def sealed_prefix(guess: str) -> bool:
+                return bool(PIN_RE.match(guess or "")) and hmac.compare_digest(
+                    seal.compute(MASTER_PREFIX_NAME, guess), prefix
+                )
+
+            def sealed_full(guess: str) -> bool:
+                return bool(MASTER_PIN_RE.match(guess or "")) and hmac.compare_digest(
+                    seal.compute(MASTER_NAME, guess), full
+                )
+
+            return MasterSecret(sealed_prefix, sealed_full, full, seal.cookie_key())
+        if self.clock() < self._master_absent_until:
+            return None
+        try:
+            value = self.secrets.get(self.master_entry)
+        except SecretError as exc:
+            if exc.reason != "denied":
+                raise  # a locked or broken vault fails closed
+            value = ""
+        if not MASTER_PIN_RE.match(value):
+            self._master_absent_until = self.clock() + MASTER_ABSENT_CACHE_SECONDS
+            return None
+        key = self.secrets.get(self.signing_key_entry)
+
+        def vault_prefix(guess: str) -> bool:
+            return bool(PIN_RE.match(guess or "")) and hmac.compare_digest(guess.encode(), value[:4].encode())
+
+        def vault_full(guess: str) -> bool:
+            return bool(MASTER_PIN_RE.match(guess or "")) and hmac.compare_digest(guess.encode(), value.encode())
+
+        return MasterSecret(vault_prefix, vault_full, value, key)
+
+    @staticmethod
+    def _has_own_pin(material: SiteSecret, master: MasterSecret | None) -> bool:
+        return master is None or not material.matches(PLACEHOLDER_PIN)
+
+    def offers_change(self, site: SiteConfig) -> bool:
+        """Whether the Change PIN page can do anything: a placeholder behind a master key cannot be used."""
+        try:
+            return self._has_own_pin(self._material(site), self._master())
+        except SecretError:
+            return True
+
     def has_valid_cookie(self, site: SiteConfig, cookie_header: str) -> bool:
         value = _cookie(cookie_header, COOKIE_NAME)
         if not value:
             return False
+        master = self._master()
+        if master is not None and cookie_valid(value, master.signing_key, site.name, master.binder, self.clock()):
+            return True  # the master key is not on a site's rotation clock
+        material = self._material(site)
+        if not self._has_own_pin(material, master):
+            return False
         if self.rotation.status(site.name)[0] == "overdue":
             return False  # an expired PIN ends existing sessions too
-        material = self._material(site)
         return cookie_valid(value, material.signing_key, site.name, material.binder, self.clock())
 
-    def _check_current(self, site: SiteConfig, ip: str, guess: str) -> tuple[str, int, SiteSecret | None]:
-        """Check a PIN against the lockouts. Returns (outcome, lock_seconds, secret when it matched)."""
-        remaining = self.lockouts.locked_for(site.name, ip)
-        if remaining:
-            LOG.info("refused attempt on %s from %s: locked for %ss", site.name, ip, remaining)
-            return "locked", remaining, None
-        material = self._material(site)
-        if material.matches(guess):
-            self.lockouts.record_success(site.name)
-            return "ok", 0, material
+    def _check_current(
+        self, site: SiteConfig, ip: str, guess: str, *, allow_prefix: bool = False
+    ) -> tuple[str, int, SiteSecret | None]:
+        """Check a PIN against the lockouts. Returns (outcome, lock_seconds, secret when it matched).
+
+        With ``allow_prefix``, the master key's first four digits give ``more``, which is neither a
+        success nor a counted failure.
+        """
+        with self._attempt_lock:
+            remaining = self.lockouts.locked_for(site.name, ip)
+            if remaining:
+                LOG.info("refused attempt on %s from %s: locked for %ss", site.name, ip, remaining)
+                return "locked", remaining, None
+            material = self._material(site)
+            master = self._master()
+            if self._has_own_pin(material, master) and material.matches(guess):
+                self.lockouts.record_success(site.name)
+                return "ok", 0, material
+            if allow_prefix and master is not None and master.matches_prefix(guess):
+                return "more", 0, None
+            return self._failed(site, ip)
+
+    def _failed(self, site: SiteConfig, ip: str) -> tuple[str, int, None]:
         for event in self.lockouts.record_failure(site.name, ip):
             LOG.warning(
                 "lockout: %s %s for %ss (attempt on %s from %s)", event.kind, event.key, event.seconds, site.name, ip
@@ -801,6 +919,38 @@ class Gate:
             self.notifier.notify(event)
         LOG.info("wrong PIN on %s from %s", site.name, ip)
         return "wrong", self.lockouts.locked_for(site.name, ip), None
+
+    def _await_fifth_digit(self, site: SiteConfig, ip: str, prefix: str) -> str:
+        """Remember a correct prefix under a single-use ticket, so the page never carries the digits."""
+        now = self.clock()
+        ticket = tokens.token_urlsafe(24)
+        with self._attempt_lock:
+            self._pending = {k: v for k, v in self._pending.items() if v.expires > now}
+            while len(self._pending) >= MAX_PENDING:
+                del self._pending[next(iter(self._pending))]
+            self._pending[ticket] = Pending(site.name, ip, prefix, now + FIFTH_DIGIT_SECONDS)
+        return ticket
+
+    def finish_master(self, site: SiteConfig, ip: str, ticket: str, digit: str) -> tuple[str, int, str | None]:
+        """Judge the fifth digit. Returns (outcome, lock_seconds, cookie): ok, wrong, locked or stale."""
+        with self._attempt_lock:
+            remaining = self.lockouts.locked_for(site.name, ip)
+            if remaining:
+                return "locked", remaining, None
+            pending = self._pending.pop(ticket, None)
+            master = self._master()
+            if (
+                master is None
+                or pending is None
+                or pending.expires <= self.clock()
+                or (pending.site, pending.ip) != (site.name, ip)
+            ):
+                return "stale", 0, None
+            if len(digit) != 1 or not master.matches(pending.prefix + digit):
+                return self._failed(site, ip)
+            self.lockouts.record_success(site.name)
+            LOG.info("unlocked %s for %s with the master key", site.name, ip)
+            return "ok", 0, self._new_cookie(site, master.binder, master.signing_key)
 
     def _new_cookie(self, site: SiteConfig, binder: str, key: str) -> str:
         return make_cookie_value(key, site.name, binder, int(self.clock()) + site.ttl_seconds)
@@ -813,7 +963,7 @@ class Gate:
         """
         if self.seal is None:
             return 0
-        changed = 0
+        changed = self._sync_master()
         for site in self.sites.values():
             try:
                 pin = self.secrets.get(site.entry)
@@ -830,9 +980,32 @@ class Gate:
                     LOG.warning("PIN for %s was changed in the vault; rotation clock restarted", site.name)
         return changed
 
+    def _sync_master(self) -> int:
+        if not self.master_entry:
+            return 0
+        try:
+            value = self.secrets.get(self.master_entry)
+        except SecretError:
+            return 0
+        if not MASTER_PIN_RE.match(value):
+            LOG.warning("master key in the vault is not five digits; not sealing it")
+            return 0
+        previous = self.seal.remember(MASTER_NAME, value, self.clock())
+        self.seal.remember(MASTER_PREFIX_NAME, value[:4], self.clock())
+        if previous == self.seal.compute(MASTER_NAME, value):
+            return 0
+        if previous is not None:
+            LOG.warning("master key was changed in the vault; its sessions are signed out")
+        return 1
+
     def attempt(self, site: SiteConfig, ip: str, guess: str) -> tuple[str, int, str | None]:
-        """Returns (outcome, lock_seconds, cookie). Outcome: ok, wrong, or locked."""
-        outcome, seconds, material = self._check_current(site, ip, guess)
+        """Returns (outcome, lock_seconds, token). Outcome: ok, expired, wrong, locked or more.
+
+        The token is the cookie for ``ok`` and the fifth-digit ticket for ``more``.
+        """
+        outcome, seconds, material = self._check_current(site, ip, guess, allow_prefix=True)
+        if outcome == "more":
+            return "more", 0, self._await_fifth_digit(site, ip, guess)
         if material is None:
             return outcome, seconds, None
         if self.rotation.status(site.name)[0] == "overdue":
@@ -881,9 +1054,21 @@ class Gate:
         fresh = self._material(site)
         return "ok", 0, self._new_cookie(site, fresh.binder, fresh.signing_key)
 
+    def _rotating_sites(self) -> list[str]:
+        """Sites whose own PIN is in use; a placeholder behind a master key has nothing to rotate."""
+        try:
+            master = self._master()
+            return [
+                name
+                for name, site in self.sites.items()
+                if master is None or self._has_own_pin(self._material(site), master)
+            ]
+        except SecretError:
+            return []
+
     def send_rotation_notices(self) -> int:
         """Announce each PIN that has entered its warning window or gone overdue, once."""
-        notices = self.rotation.due_notices(self.sites)
+        notices = self.rotation.due_notices(self._rotating_sites())
         for site, kind, days in notices:
             if kind == "overdue":
                 subject = "wiring-harness: PIN expired"
@@ -920,15 +1105,21 @@ color:#fff;font:inherit}}
 p{{margin:.8rem 0 0}} .err{{color:var(--danger,#ff6b6b)}}
 </style></head><body>
 <form method="post" action="{action}">
-<h1 style="font-size:1.1rem;margin:0 0 1rem">Enter PIN</h1>
-<input type="password" name="pin" inputmode="numeric" pattern="[0-9]{{4}}" maxlength="4"
- autocomplete="off" autofocus required>
+<h1 style="font-size:1.1rem;margin:0 0 1rem">{heading}</h1>
+{field}
 <input type="hidden" name="next" value="{next}">
 <div><button type="submit">Unlock</button></div>
 {message}
-<p><a href="{change}" style="color:inherit;font-size:.85rem">Change PIN</a></p>
+{link}
 </form></body></html>
 """
+
+PIN_FIELD = """<input type="password" name="pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4"
+ autocomplete="off" autofocus required>"""
+
+DIGIT_FIELD = """<input type="password" name="digit" inputmode="numeric" pattern="[0-9]" maxlength="1"
+ autocomplete="off" autofocus required>
+<input type="hidden" name="ticket" value="{ticket}">"""
 
 CHANGE_PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -962,10 +1153,28 @@ p{{margin:.8rem 0 0}} .err{{color:var(--danger,#ff6b6b)}}
 """
 
 
-def render_page(next_path: str, message: str = "", error: bool = False) -> bytes:
+def render_page(next_path: str, message: str = "", error: bool = False, change: bool = True) -> bytes:
     note = f'<p class="{"err" if error else ""}">{html.escape(message)}</p>' if message else ""
+    link = f'<p><a href="{CHANGE_PATH}" style="color:inherit;font-size:.85rem">Change PIN</a></p>' if change else ""
     return PAGE.format(
-        action=UNLOCK_PATH, change=CHANGE_PATH, next=html.escape(next_path, quote=True), message=note
+        action=UNLOCK_PATH,
+        heading="Enter PIN",
+        field=PIN_FIELD,
+        next=html.escape(next_path, quote=True),
+        message=note,
+        link=link,
+    ).encode()
+
+
+def render_digit_page(next_path: str, ticket: str) -> bytes:
+    back = f"{UNLOCK_PATH}?next={quote(next_path, safe='/')}"
+    return PAGE.format(
+        action=UNLOCK_PATH,
+        heading="Enter the 5th digit",
+        field=DIGIT_FIELD.replace("{ticket}", html.escape(ticket, quote=True)),
+        next=html.escape(next_path, quote=True),
+        message="",
+        link=f'<p><a href="{html.escape(back)}" style="color:inherit;font-size:.85rem">Back</a></p>',
     ).encode()
 
 
@@ -1072,10 +1281,13 @@ def make_handler(gate: Gate):
                 next_path = safe_next(parse_qs(query).get("next", [""])[0])
                 remaining = gate.lockouts.locked_for(site.name, client_ip(self.headers))
                 message = lock_message(remaining) if remaining else ""
-                return self._send(HTTPStatus.OK, render_page(next_path, message, error=bool(remaining)))
+                page = render_page(next_path, message, bool(remaining), gate.offers_change(site))
+                return self._send(HTTPStatus.OK, page)
             if path == CHANGE_PATH:
                 params = parse_qs(query)
                 next_path = safe_next(params.get("next", [""])[0])
+                if not gate.offers_change(site):
+                    return self._redirect_to_unlock(next_path)
                 remaining = gate.lockouts.locked_for(site.name, client_ip(self.headers))
                 if remaining:
                     return self._send(HTTPStatus.OK, render_change_page(next_path, lock_message(remaining), True))
@@ -1158,24 +1370,34 @@ def make_handler(gate: Gate):
             next_path = safe_next(form.get("next", [""])[0])
             if path == CHANGE_PATH:
                 return self._change(site, form, next_path)
-            guess = form.get("pin", [""])[0]
+            ticket = form.get("ticket", [""])[0]
             try:
-                outcome, seconds, cookie = gate.attempt(site, client_ip(self.headers), guess)
+                if ticket:
+                    digit = form.get("digit", [""])[0]
+                    outcome, seconds, cookie = gate.finish_master(site, client_ip(self.headers), ticket, digit)
+                else:
+                    guess = form.get("pin", [""])[0]
+                    outcome, seconds, cookie = gate.attempt(site, client_ip(self.headers), guess)
             except SecretError as exc:
                 LOG.error("failing closed for %s: %s", site.name, exc)
                 return self._send(HTTPStatus.SERVICE_UNAVAILABLE, UNAVAILABLE_BODIES.get(exc.reason, UNAVAILABLE_BODIES["error"]))
+            if outcome == "more":
+                return self._send(HTTPStatus.OK, render_digit_page(next_path, cookie))
             if outcome == "expired":
                 target = f"{CHANGE_PATH}?reason=expired&next={quote(next_path, safe='/')}"
                 return self._send(HTTPStatus.SEE_OTHER, headers={"Location": target})
             if outcome == "ok":
                 attrs = f"{COOKIE_NAME}={cookie}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={site.ttl_seconds}"
                 target = next_path
-                if gate.rotation.status(site.name)[0] == "warn":
+                if not ticket and gate.rotation.status(site.name)[0] == "warn":
                     target = f"{NOTICE_PATH}?next={quote(next_path, safe='/')}"
                 return self._send(HTTPStatus.SEE_OTHER, headers={"Location": target, "Set-Cookie": attrs})
+            change = gate.offers_change(site)
             if outcome == "locked" or seconds:
-                return self._send(HTTPStatus.TOO_MANY_REQUESTS, render_page(next_path, lock_message(seconds), True))
-            self._send(HTTPStatus.UNAUTHORIZED, render_page(next_path, "Incorrect PIN.", True))
+                page = render_page(next_path, lock_message(seconds), True, change)
+                return self._send(HTTPStatus.TOO_MANY_REQUESTS, page)
+            message = "That took too long. Enter your PIN again." if outcome == "stale" else "Incorrect PIN."
+            self._send(HTTPStatus.UNAUTHORIZED, render_page(next_path, message, True, change))
 
     return Handler
 
@@ -1210,6 +1432,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         signing_key_entry=os.environ.get("WH_PIN_SIGNING_KEY_ENTRY", SIGNING_KEY_ENTRY),
         rotation=Rotation(store, RotationPolicy.from_env()),
         seal=Seal.from_environment(store),
+        master_entry=os.environ.get("WH_PIN_MASTER_ENTRY", MASTER_ENTRY),
     )
     gate.rotation.ensure(sites)
     if shutil.which(gate.secrets.command) is None:
@@ -1222,6 +1445,13 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         LOG.warning("no sealed key: every PIN check needs the auto-pass vault unlocked")
     else:
         LOG.info("sealed key loaded; refreshed %d fingerprint(s) from the vault", gate.sync_sealed())
+    try:
+        if gate._master() is None:
+            LOG.warning("no master key available; every site keeps its own PIN, placeholders included")
+        else:
+            LOG.info("master key active; placeholder site PINs are refused")
+    except SecretError as exc:
+        LOG.warning("master key not checked: %s", exc)
     threading.Thread(target=_watch_rotation, args=(gate,), daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(gate))
     LOG.info("PIN gate on 127.0.0.1:%d for %s", args.port, ", ".join(sorted(sites)))
