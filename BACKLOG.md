@@ -33,5 +33,6 @@ Mark items `[x]` when complete and move them to Done.
 
 ## Done
 
+- [x] [manual:2026-12-23] **Run CI jobs only when relevant files change.** Jobs are skipped when a change cannot affect them (rules in `ci.yml`).
 - [x] [manual:2026-11-30] **Add per-page PINs beside the master key** — every PIN site was given its own random
   4-digit PIN in the vault (distinct, not weak, none equal to the master key's first four). See `docs/pin-gate.md`.

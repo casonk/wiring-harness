@@ -4,6 +4,9 @@ All notable changes to `wiring-harness` are documented here.
 
 ## Unreleased
 
+### Changed
+- CI: jobs are skipped when a change cannot affect them (rules in `ci.yml`).
+
 - Make the PIN keypad, change and rotation pages follow the shared Clockwork theme. Gated sites expose only the
   published theme CSS and JavaScript before unlock; navigation data and global-theme writes remain protected.
 - Keep active PIN-gated sessions open by renewing their signed cookie on authenticated requests; `pin_ttl_hours`
