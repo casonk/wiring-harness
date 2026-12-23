@@ -162,10 +162,9 @@ The clock starts when the gate first sees a site and restarts on each change mad
 PIN edited straight in the vault is not noticed. The ages live in the same owner-only state file as the lockouts;
 `pin_gate.py reset` leaves them alone.
 
-**Reuse.** The policy is that a PIN may not be reused, but for now the same PIN is allowed (`WH_PIN_ALLOW_REUSE`,
-default on). A reused PIN writes nothing and just restarts the clock. Weak PINs such as `0000` are still refused,
-including as a reused value, so the placeholder PINs must really change. Set `WH_PIN_ALLOW_REUSE=no` to enforce
-the policy; only the current PIN is compared, with no history of older ones.
+**Reuse.** A PIN may not be renewed with itself: the change page refuses the current PIN. Only the current PIN is
+compared, with no history of older ones. Setting `WH_PIN_ALLOW_REUSE=yes` allows it again (a reused PIN writes
+nothing and just restarts the clock). Weak PINs such as `0000` are refused either way.
 
 ## Lockouts
 
