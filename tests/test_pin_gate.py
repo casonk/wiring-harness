@@ -840,6 +840,17 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(response.status, 303)
         self.assertEqual(response.getheader("Location"), "/_pin/unlock?next=/dash%3Fx%3D1")
 
+    def test_keypad_loads_the_shared_theme_under_a_strict_csp(self) -> None:
+        response, body = self.request("GET", "/_pin/unlock?next=/dash")
+        self.assertEqual(response.status, 200)
+        self.assertIn('href="/_portfolio/theme.css"', body)
+        self.assertIn('src="/_portfolio/theme.js"', body)
+        self.assertIn("background:var(--bg", body)
+        self.assertIn("color:var(--text", body)
+        csp = response.getheader("Content-Security-Policy")
+        self.assertIn("style-src 'self' 'unsafe-inline'", csp)
+        self.assertIn("script-src 'self'", csp)
+
     def test_verify_gives_401_for_non_navigation(self) -> None:
         response, _ = self.request("GET", "/_pin/verify", headers={"X-Forwarded-Method": "POST"})
         self.assertEqual(response.status, 401)
@@ -865,6 +876,21 @@ class ServerTests(unittest.TestCase):
         self.clock.now += 12 * 3600 + 1
         response, _ = self.request("GET", "/_pin/verify", headers={"Cookie": cookie})
         self.assertEqual(response.status, 303)
+
+    def test_verify_renews_the_cookie_as_an_inactivity_timeout(self) -> None:
+        cookie = self.unlock("4821")[0].getheader("Set-Cookie").split(";")[0]
+        self.clock.now += 8 * 3600
+        response, _ = self.request("GET", "/_pin/verify", headers={"Cookie": cookie})
+        self.assertEqual(response.status, 204)
+        renewed = response.getheader("Set-Cookie")
+        self.assertIn("Max-Age=43200", renewed)
+        renewed_cookie = renewed.split(";")[0]
+        self.assertNotEqual(renewed_cookie, cookie)
+
+        # The original absolute expiry has passed, but activity renewed the session.
+        self.clock.now += 5 * 3600
+        self.assertEqual(self.request("GET", "/_pin/verify", headers={"Cookie": cookie})[0].status, 303)
+        self.assertEqual(self.request("GET", "/_pin/verify", headers={"Cookie": renewed_cookie})[0].status, 204)
 
     def test_wrong_pin_is_401_then_the_lock_is_429_and_never_echoes_the_guess(self) -> None:
         for _ in range(2):

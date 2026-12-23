@@ -27,7 +27,7 @@ ingress     = "wiring-harness-caddy"
 port        = 3000
 # Optional per-site PIN (see docs/pin-gate.md); needs ingress = "wiring-harness-caddy".
 # pin           = true
-# pin_ttl_hours = 12
+# pin_ttl_hours = 12  # inactivity timeout
 
 # Required macOS Air edge role. The reviewed backend is fixed at loopback
 # 127.0.0.1:5001. Port 8443 stays unprivileged for a user LaunchAgent.
