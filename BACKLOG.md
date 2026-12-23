@@ -14,11 +14,10 @@ Mark items `[x]` when complete and move them to Done.
   use Auto Pass's coordinated `scripts/install_tpm_browser_unlock.sh` so the gate and browser-unlock backend move
   together, with rollback on a failed cutover. Run `--dry-run` first, then reboot once to prove sites still take their
   PIN and the Auto Pass `/daemon` page opens with auto-pass locked. Done when that reboot test passes. See
-  `docs/pin-gate.md` ("Surviving a reboot").
-- [ ] [manual:2026-11-20] **Enforce no-reuse for PINs** — rotation is live (180 days, 30-day
-  warning) but reusing the current PIN is still allowed (`WH_PIN_ALLOW_REUSE`). Once sites have
-  PINs of their own, set `WH_PIN_ALLOW_REUSE=no` and decide whether to
-  also refuse older PINs (needs a salted-hash history in the gate's state file).
+  `docs/pin-gate.md` ("Surviving a reboot"). **Requires human:** run the TPM install script with `sudo`, then reboot and check that sites take their PIN and `/daemon` opens.
+- [ ] [manual:2026-11-20] **Enforce no-reuse for PINs** — refusing the current PIN is now the default
+  (`WH_PIN_ALLOW_REUSE=yes` overrides it). Remaining: decide whether to also refuse older PINs (needs a salted-hash
+  history in the gate's state file). **Requires human:** decide on PIN history, and restart the live gate to apply the new default.
 
 - [ ] [manual:2026-10-15] **Ask GitHub Support to purge pre-rewrite commits** — this
   repository's published history was rewritten (most recently on 2026-10-15,
@@ -27,7 +26,7 @@ Mark items `[x]` when complete and move them to Done.
   of earlier pull requests, until Support garbage-collects them. The request
   is filed once for the whole portfolio from traction-control's backlog; mark
   this done when an old hash returns 404 here. Never push an old clone's
-  history back.
+  history back. **Requires human:** file the GitHub Support request and confirm an old hash returns 404.
 
 ## In Progress
 

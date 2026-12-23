@@ -5,6 +5,7 @@ All notable changes to `wiring-harness` are documented here.
 ## Unreleased
 
 ### Changed
+- The PIN gate now refuses renewing a PIN with its current value by default; `WH_PIN_ALLOW_REUSE=yes` restores the old behaviour.
 - CI: jobs are skipped when a change cannot affect them (rules in `ci.yml`).
 
 - Make the PIN keypad, change and rotation pages follow the shared Clockwork theme. Gated sites expose only the

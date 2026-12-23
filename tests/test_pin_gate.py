@@ -274,10 +274,12 @@ class RotationTests(unittest.TestCase):
 
     def test_policy_defaults_and_environment(self) -> None:
         defaults = pin_gate.RotationPolicy()
-        self.assertEqual((defaults.max_age_days, defaults.warn_days, defaults.allow_reuse), (180, 30, True))
+        self.assertEqual((defaults.max_age_days, defaults.warn_days, defaults.allow_reuse), (180, 30, False))
         env = {"WH_PIN_ROTATE_DAYS": "90", "WH_PIN_WARN_DAYS": "10", "WH_PIN_ALLOW_REUSE": "no"}
         policy = pin_gate.RotationPolicy.from_env(env)
         self.assertEqual((policy.max_age_days, policy.warn_days, policy.allow_reuse), (90, 10, False))
+        self.assertFalse(pin_gate.RotationPolicy.from_env({}).allow_reuse)
+        self.assertTrue(pin_gate.RotationPolicy.from_env({"WH_PIN_ALLOW_REUSE": "yes"}).allow_reuse)
 
     def test_a_pin_is_ok_then_warns_for_its_last_month_then_expires(self) -> None:
         self.assertEqual(self.rotation.status("app"), ("ok", 180))
@@ -356,7 +358,12 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(self.gate.attempt(self.gate.sites["docs"], "10.0.0.1", "1357")[0], "ok")
         self.assertEqual(self.gate.attempt(self.site, "10.0.0.1", "4821")[0], "expired")
 
-    def test_reusing_the_current_pin_is_allowed_for_now_and_restarts_the_clock_without_a_write(self) -> None:
+    def test_an_allowed_reuse_restarts_the_clock_without_a_write(self) -> None:
+        self.gate, _ = make_gate(
+            self.tmp / "lenient", self.clock, self.secrets, rotation=pin_gate.RotationPolicy(allow_reuse=True)
+        )
+        self.site, self.rotation = self.gate.sites["app"], self.gate.rotation
+        self.rotation.ensure(["app"])
         self.age(181)
         writes = []
         original = self.secrets.set
@@ -367,10 +374,8 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(self.rotation.status("app"), ("ok", 180))
         self.assertTrue(self.gate.has_valid_cookie(self.site, f"__Host-pin={cookie}"))
 
-    def test_reuse_is_refused_when_the_policy_forbids_it(self) -> None:
-        gate, _ = make_gate(
-            self.tmp / "strict", Clock(), self.secrets, rotation=pin_gate.RotationPolicy(allow_reuse=False)
-        )
+    def test_reuse_is_refused_by_default(self) -> None:
+        gate = self.gate
         self.assertEqual(gate.change_pin(gate.sites["app"], "10.0.0.1", "4821", "4821", "4821")[0], "same")
         self.assertEqual(self.secrets.values["portfolio/pin/app"], "4821")
 
@@ -546,6 +551,7 @@ class SealedTests(unittest.TestCase):
 
     def test_reusing_the_current_pin_works_from_the_fingerprint_alone(self) -> None:
         self.gate.sync_sealed()
+        self.gate.rotation.policy = pin_gate.RotationPolicy(allow_reuse=True)
         self.secrets.locked = True
         self.assertEqual(self.gate.change_pin(self.site, "10.0.0.1", "4821", "4821", "4821")[0], "ok")
 

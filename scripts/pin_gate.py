@@ -334,7 +334,7 @@ class RotationPolicy:
 
     max_age_days: int = 180
     warn_days: int = 30
-    allow_reuse: bool = True
+    allow_reuse: bool = False
 
     @classmethod
     def from_env(cls, environ: dict[str, str] | None = None) -> RotationPolicy:
@@ -1041,7 +1041,7 @@ class Gate:
         if material.matches(new):
             if not self.rotation.policy.allow_reuse:
                 return "same", 0, None
-            # Reuse is allowed for now: nothing to write, but the rotation clock restarts.
+            # Reuse was allowed explicitly: nothing to write, but the rotation clock restarts.
             self.rotation.record_change(site.name)
             LOG.warning("PIN for %s renewed unchanged from %s", site.name, ip)
             self.notifier.announce("wiring-harness: PIN renewed", f"The PIN for {site.name} was renewed from {ip}.")
