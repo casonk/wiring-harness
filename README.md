@@ -189,7 +189,7 @@ repository) and writes a registry-only `nav.json` that Clockwork replaces when i
 | `client_ca_path` | Override client CA; omit to use the shared wiring-harness CA |
 | `proxy_headers` | Extra headers injected by Caddy into the upstream request |
 | `pin` | `true` puts the site behind a per-site 4-digit PIN (shared-Caddy ingress only); see [docs/pin-gate.md](docs/pin-gate.md) |
-| `pin_ttl_hours` | Optional unlock duration for `pin` sites; defaults to 12, at most 168 |
+| `pin_ttl_hours` | Optional inactivity timeout for unlocked `pin` sites; defaults to 12, at most 168 |
 | `pin_entry` | Optional auto-pass entry for the site's PIN; defaults to `portfolio/pin/<name>` |
 | `dns_enabled` | Optional override; defaults to `true` for VPN DNS publication |
 | `macos_edge_role` | Optional reviewed Air role: required `clockwork`; optional `snowbridge` or `webterm` |

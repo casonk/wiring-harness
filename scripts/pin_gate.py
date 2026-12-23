@@ -875,19 +875,26 @@ class Gate:
         except SecretError:
             return True
 
-    def has_valid_cookie(self, site: SiteConfig, cookie_header: str) -> bool:
+    def refresh_cookie(self, site: SiteConfig, cookie_header: str) -> str | None:
+        """Return a fresh cookie when the supplied cookie is still valid."""
         value = _cookie(cookie_header, COOKIE_NAME)
         if not value:
-            return False
+            return None
         master = self._master()
         if master is not None and cookie_valid(value, master.signing_key, site.name, master.binder, self.clock()):
-            return True  # the master key is not on a site's rotation clock
+            # The master key is not on a site's rotation clock.
+            return self._new_cookie(site, master.binder, master.signing_key)
         material = self._material(site)
         if not self._has_own_pin(material, master):
-            return False
+            return None
         if self.rotation.status(site.name)[0] == "overdue":
-            return False  # an expired PIN ends existing sessions too
-        return cookie_valid(value, material.signing_key, site.name, material.binder, self.clock())
+            return None  # an expired PIN ends existing sessions too
+        if not cookie_valid(value, material.signing_key, site.name, material.binder, self.clock()):
+            return None
+        return self._new_cookie(site, material.binder, material.signing_key)
+
+    def has_valid_cookie(self, site: SiteConfig, cookie_header: str) -> bool:
+        return self.refresh_cookie(site, cookie_header) is not None
 
     def _check_current(
         self, site: SiteConfig, ip: str, guess: str, *, allow_prefix: bool = False
@@ -1094,15 +1101,19 @@ PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>Unlock</title>
+<link rel="stylesheet" href="/_portfolio/theme.css">
+<script src="/_portfolio/theme.js"></script>
 <style>
-body{{margin:0;min-height:100vh;display:grid;place-items:center;font:16px system-ui,sans-serif;
-background:var(--bg,#0f1218);color:var(--fg,#e8ecf2)}}
-form{{text-align:center;padding:2rem;background:var(--surface,#181d27);border-radius:12px;min-width:16rem}}
+body{{margin:0;min-height:100vh;display:grid;place-items:center;font:1rem var(--font,system-ui,sans-serif);
+background:var(--bg,#0f1218);color:var(--text,#e8ecf2)}}
+form{{text-align:center;padding:2rem;background:var(--surface,#181d27);border:1px solid var(--border,#3a4254);
+border-radius:12px;min-width:16rem}}
 input[type=password]{{font:2rem monospace;letter-spacing:.6rem;width:8rem;text-align:center;padding:.4rem;
-border-radius:8px;border:1px solid var(--border,#3a4254);background:transparent;color:inherit}}
+border-radius:8px;border:1px solid var(--border,#3a4254);background:var(--surface2,#22263a);color:inherit}}
 button{{margin-top:1rem;padding:.6rem 1.6rem;border-radius:8px;border:0;background:var(--accent,#4c8dff);
-color:#fff;font:inherit}}
-p{{margin:.8rem 0 0}} .err{{color:var(--danger,#ff6b6b)}}
+color:var(--accent-ink,#fff);font:inherit;font-weight:600;cursor:pointer}}
+button:focus-visible,input:focus-visible,a:focus-visible{{outline:2px solid var(--accent,#4c8dff);outline-offset:2px}}
+p{{margin:.8rem 0 0}} a{{color:var(--accent,#4c8dff);font-size:.85rem}} .err{{color:var(--red,#ff6b6b)}}
 </style></head><body>
 <form method="post" action="{action}">
 <h1 style="font-size:1.1rem;margin:0 0 1rem">{heading}</h1>
@@ -1126,16 +1137,20 @@ CHANGE_PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>Change PIN</title>
+<link rel="stylesheet" href="/_portfolio/theme.css">
+<script src="/_portfolio/theme.js"></script>
 <style>
-body{{margin:0;min-height:100vh;display:grid;place-items:center;font:16px system-ui,sans-serif;
-background:var(--bg,#0f1218);color:var(--fg,#e8ecf2)}}
-form{{text-align:center;padding:2rem;background:var(--surface,#181d27);border-radius:12px;min-width:16rem}}
+body{{margin:0;min-height:100vh;display:grid;place-items:center;font:1rem var(--font,system-ui,sans-serif);
+background:var(--bg,#0f1218);color:var(--text,#e8ecf2)}}
+form{{text-align:center;padding:2rem;background:var(--surface,#181d27);border:1px solid var(--border,#3a4254);
+border-radius:12px;min-width:16rem}}
 label{{display:block;margin-top:1rem;font-size:.85rem;text-align:left}}
 input[type=password]{{font:1.6rem monospace;letter-spacing:.5rem;width:100%;box-sizing:border-box;text-align:center;
-padding:.3rem;border-radius:8px;border:1px solid var(--border,#3a4254);background:transparent;color:inherit}}
+padding:.3rem;border-radius:8px;border:1px solid var(--border,#3a4254);background:var(--surface2,#22263a);color:inherit}}
 button{{margin-top:1.2rem;padding:.6rem 1.6rem;border-radius:8px;border:0;background:var(--accent,#4c8dff);
-color:#fff;font:inherit}}
-p{{margin:.8rem 0 0}} .err{{color:var(--danger,#ff6b6b)}}
+color:var(--accent-ink,#fff);font:inherit;font-weight:600;cursor:pointer}}
+button:focus-visible,input:focus-visible,a:focus-visible{{outline:2px solid var(--accent,#4c8dff);outline-offset:2px}}
+p{{margin:.8rem 0 0}} a{{color:var(--accent,#4c8dff);font-size:.85rem}} .err{{color:var(--red,#ff6b6b)}}
 </style></head><body>
 <form method="post" action="{action}">
 <h1 style="font-size:1.1rem;margin:0">Change PIN</h1>
@@ -1148,14 +1163,14 @@ p{{margin:.8rem 0 0}} .err{{color:var(--danger,#ff6b6b)}}
 <input type="hidden" name="next" value="{next}">
 <div><button type="submit">Change PIN</button></div>
 {message}
-<p><a href="{unlock}" style="color:inherit;font-size:.85rem">Back</a></p>
+<p><a href="{unlock}">Back</a></p>
 </form></body></html>
 """
 
 
 def render_page(next_path: str, message: str = "", error: bool = False, change: bool = True) -> bytes:
     note = f'<p class="{"err" if error else ""}">{html.escape(message)}</p>' if message else ""
-    link = f'<p><a href="{CHANGE_PATH}" style="color:inherit;font-size:.85rem">Change PIN</a></p>' if change else ""
+    link = f'<p><a href="{CHANGE_PATH}">Change PIN</a></p>' if change else ""
     return PAGE.format(
         action=UNLOCK_PATH,
         heading="Enter PIN",
@@ -1174,7 +1189,7 @@ def render_digit_page(next_path: str, ticket: str) -> bytes:
         field=DIGIT_FIELD.replace("{ticket}", html.escape(ticket, quote=True)),
         next=html.escape(next_path, quote=True),
         message="",
-        link=f'<p><a href="{html.escape(back)}" style="color:inherit;font-size:.85rem">Back</a></p>',
+        link=f'<p><a href="{html.escape(back)}">Back</a></p>',
     ).encode()
 
 
@@ -1190,13 +1205,17 @@ NOTICE_PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>PIN due for rotation</title>
+<link rel="stylesheet" href="/_portfolio/theme.css">
+<script src="/_portfolio/theme.js"></script>
 <style>
-body{{margin:0;min-height:100vh;display:grid;place-items:center;font:16px system-ui,sans-serif;
-background:var(--bg,#0f1218);color:var(--fg,#e8ecf2)}}
-main{{text-align:center;padding:2rem;background:var(--surface,#181d27);border-radius:12px;max-width:22rem}}
+body{{margin:0;min-height:100vh;display:grid;place-items:center;font:1rem var(--font,system-ui,sans-serif);
+background:var(--bg,#0f1218);color:var(--text,#e8ecf2)}}
+main{{text-align:center;padding:2rem;background:var(--surface,#181d27);border:1px solid var(--border,#3a4254);
+border-radius:12px;max-width:22rem}}
 a.btn{{display:inline-block;margin:.4rem;padding:.6rem 1.4rem;border-radius:8px;text-decoration:none;
-background:var(--accent,#4c8dff);color:#fff}}
+background:var(--accent,#4c8dff);color:var(--accent-ink,#fff);font-weight:600}}
 a.quiet{{background:transparent;border:1px solid var(--border,#3a4254);color:inherit}}
+a:focus-visible{{outline:2px solid var(--accent,#4c8dff);outline-offset:2px}}
 </style></head><body><main>
 <h1 style="font-size:1.1rem;margin:0 0 .8rem">Your PIN is due for rotation</h1>
 <p>{message}</p>
@@ -1250,7 +1269,9 @@ def make_handler(gate: Gate):
             if body:
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header(
-                    "Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
+                    "Content-Security-Policy",
+                    "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+                    "connect-src 'self'; form-action 'self'",
                 )
             for key, value in (headers or {}).items():
                 self.send_header(key, value)
@@ -1316,12 +1337,13 @@ def make_handler(gate: Gate):
 
         def _verify(self, site: SiteConfig) -> None:
             try:
-                valid = gate.has_valid_cookie(site, self.headers.get("Cookie", ""))
+                cookie = gate.refresh_cookie(site, self.headers.get("Cookie", ""))
             except SecretError as exc:
                 LOG.error("failing closed for %s: %s", site.name, exc)
                 return self._send(HTTPStatus.SERVICE_UNAVAILABLE, UNAVAILABLE_BODIES.get(exc.reason, UNAVAILABLE_BODIES["error"]))
-            if valid:
-                return self._send(HTTPStatus.NO_CONTENT)
+            if cookie:
+                attrs = f"{COOKIE_NAME}={cookie}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={site.ttl_seconds}"
+                return self._send(HTTPStatus.NO_CONTENT, headers={"Set-Cookie": attrs})
             original = self.headers.get("X-Forwarded-Uri", "/")
             if self.headers.get("X-Forwarded-Method", "GET") in {"GET", "HEAD"}:
                 return self._redirect_to_unlock(safe_next(original))

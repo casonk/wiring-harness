@@ -4,6 +4,11 @@ All notable changes to `wiring-harness` are documented here.
 
 ## Unreleased
 
+- Make the PIN keypad, change and rotation pages follow the shared Clockwork theme. Gated sites expose only the
+  published theme CSS and JavaScript before unlock; navigation data and global-theme writes remain protected.
+- Keep active PIN-gated sessions open by renewing their signed cookie on authenticated requests; `pin_ttl_hours`
+  is now an inactivity timeout, so long-running media playback is not interrupted at the original unlock time.
+
 - Add a 5-digit master key to the PIN gate (`portfolio/pin/_master`). The keypad takes four digits and asks for a
   fifth only when they match the key's first four. Once the key exists, sites still on the placeholder `0000` open
   with it alone. Guesses are now judged one at a time. See `docs/pin-gate.md`.

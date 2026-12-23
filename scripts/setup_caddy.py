@@ -295,18 +295,36 @@ def _site_block(
     if pin_site is not None:
         # The unlock pages and the check share one upstream; the site name is set here, never taken
         # from the client, so a request cannot ask about a site other than the one it reached.
-        indented = "".join(f"\t{line}\n" for line in handler.splitlines())
+        theme_assets = ""
+        if chrome_root is not None:
+            theme_assets = (
+                f"\t@pin_theme_assets path {CHROME_PREFIX}/theme.css {CHROME_PREFIX}/theme.js\n"
+                "\thandle @pin_theme_assets {\n"
+                f"\t\turi strip_prefix {CHROME_PREFIX}\n"
+                f"\t\troot * {chrome_root}\n"
+                "\t\theader Cache-Control no-cache\n"
+                "\t\tfile_server\n"
+                "\t}\n"
+            )
+        routed = "".join(f"\t\t{line}\n" for line in handler.splitlines())
         handler = (
-            "\thandle /_pin/* {\n"
+            theme_assets
+            + "\thandle /_pin/* {\n"
             f"\t\treverse_proxy {PIN_GATE} {{\n"
             f"\t\t\theader_up X-Pin-Site {pin_site}\n"
             "\t\t}\n"
             "\t}\n"
             "\thandle {\n"
-            f"\t\tforward_auth {PIN_GATE} {{\n"
-            "\t\t\turi /_pin/verify\n"
-            f"\t\t\theader_up X-Pin-Site {pin_site}\n"
-            "\t\t}\n" + indented + "\t}\n"
+            "\t\troute {\n"
+            f"\t\t\tforward_auth {PIN_GATE} {{\n"
+            "\t\t\t\turi /_pin/verify\n"
+            f"\t\t\t\theader_up X-Pin-Site {pin_site}\n"
+            "\t\t\t\tcopy_headers Set-Cookie>X-Pin-Set-Cookie\n"
+            "\t\t\t}\n"
+            "\t\t\theader +Set-Cookie {http.request.header.X-Pin-Set-Cookie}\n"
+            + routed
+            + "\t\t}\n"
+            + "\t}\n"
         )
     return (
         f"https://{hostname} {{\n"

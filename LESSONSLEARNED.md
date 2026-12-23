@@ -10,6 +10,15 @@ Tracked durable lessons for `wiring-harness`.
 
 ## Lessons
 
+- A login page cannot consume shared theme assets if authentication protects those assets too. Expose only the exact
+  read-only CSS and JavaScript paths before the gate, keep navigation and mutation endpoints protected, and allow the
+  asset origins in the login page's CSP.
+- A fixed-expiry authentication cookie can interrupt an active segmented media stream when the next segment crosses
+  the deadline. Treat the PIN TTL as an inactivity timeout: renew a valid signed cookie in the auth response and make
+  the reverse proxy explicitly copy `Set-Cookie` back to the client. Caddy `forward_auth copy_headers` copies into the
+  upstream request, not the client response; stage it under an internal header and append a response `Set-Cookie` so
+  application cookies are preserved.
+
 - A sealed PIN verifier is only half of browser recovery. If the credential
   administration UI fetches its own login token from the locked vault, the
   backend still cannot start. Pair the gate's TPM key with a separately sealed,

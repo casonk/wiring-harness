@@ -13,7 +13,7 @@ hostname      = "magneto.home.internal"
 ingress       = "wiring-harness-caddy"   # required: only the shared Caddy can enforce a PIN
 port          = 8081
 pin           = true
-pin_ttl_hours = 12                       # optional, default 12, at most 168
+pin_ttl_hours = 12                       # optional inactivity timeout, default 12, at most 168
 pin_entry     = "portfolio/pin/magneto"  # optional, default portfolio/pin/<name>
 ```
 
@@ -28,9 +28,13 @@ For a flagged site the generated Caddy block sends every request through `forwar
 Caddy sets an `X-Pin-Site` header, so a client cannot ask about a different site than the one it reached.
 
 - No valid cookie: a browser navigation is redirected (303) to the keypad; any other method gets 401.
-- Correct PIN: a `__Host-pin` cookie (Secure, HttpOnly, SameSite=Strict, host-only) valid for the site's
-  TTL. It is signed with a key derived from the shared signing key, the site name and that site's PIN, so a
+- Correct PIN: a `__Host-pin` cookie (Secure, HttpOnly, SameSite=Strict, host-only) renewed on each valid
+  request and expired after the site's TTL without activity. It is signed with a key derived from the shared
+  signing key, the site name and that site's PIN, so a
   cookie opens only its own site and **changing a PIN signs everyone out of that site**.
+- The keypad, PIN-change and rotation pages load the published `theme.css` and `theme.js` before authentication, so
+  they follow the same global or site-specific theme as the protected application. No navigation data or theme-write
+  endpoint is exposed before the PIN is accepted.
 - Secrets unavailable (auto-pass locked, entry missing): the gate answers 503. It never lets a request through.
 - The keypad refuses cross-site POSTs, caps the body size, and never echoes a guess.
 

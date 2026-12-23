@@ -195,11 +195,27 @@ class CaddyPinTests(unittest.TestCase):
 
     def test_pin_site_asks_the_gate_before_proxying(self) -> None:
         content = self._render(pin=True, ingress="wiring-harness-caddy")
+        self.assertIn("@pin_theme_assets path /_portfolio/theme.css /_portfolio/theme.js", content)
+        self.assertIn("uri strip_prefix /_portfolio", content)
+        self.assertIn("root * /srv/portfolio-chrome", content)
         self.assertIn("handle /_pin/* {", content)
         self.assertIn("forward_auth 127.0.0.1:8781 {", content)
         self.assertIn("uri /_pin/verify", content)
+        self.assertIn("copy_headers Set-Cookie>X-Pin-Set-Cookie", content)
+        self.assertIn("header +Set-Cookie {http.request.header.X-Pin-Set-Cookie}", content)
         self.assertEqual(content.count("header_up X-Pin-Site app"), 2)
-        self.assertLess(content.index("forward_auth"), content.index("reverse_proxy 127.0.0.1:8080"))
+        auth = content.index("forward_auth")
+        refresh = content.index("header +Set-Cookie")
+        backend = content.index("reverse_proxy 127.0.0.1:8080")
+        self.assertLess(content.index("@pin_theme_assets"), auth)
+        self.assertLess(auth, refresh)
+        self.assertLess(refresh, backend)
+
+    def test_pin_theme_assets_are_omitted_when_shared_chrome_is_disabled(self) -> None:
+        site = {"name": "app", "hostname": "app.home.internal", "port": 8080, "pin": True,
+                "ingress": "wiring-harness-caddy"}
+        content = setup_caddy.generate_caddyfile([site], self.CERTS, self.HOME, chrome_root=None)
+        self.assertNotIn("@pin_theme_assets", content)
 
     def test_pin_requires_shared_caddy_ingress(self) -> None:
         for ingress in ("direct", "repo-caddy"):
