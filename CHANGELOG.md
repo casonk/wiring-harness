@@ -4,6 +4,10 @@ All notable changes to `wiring-harness` are documented here.
 
 ## Unreleased
 
+### Added
+- Access watch: every web, SSH, Samba and WireGuard connection is recorded, unfamiliar ones raise alerts, and logs
+  are compressed, archived and expired. See `docs/access-watch.md`.
+
 ### Changed
 - The PIN gate now refuses renewing a PIN with its current value by default; `WH_PIN_ALLOW_REUSE=yes` restores the old behaviour.
 - CI: jobs are skipped when a change cannot affect them (rules in `ci.yml`).

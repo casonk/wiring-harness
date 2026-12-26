@@ -245,5 +245,16 @@ class CaddyPinTests(unittest.TestCase):
         self.assertIn("file_server browse", content)
 
 
+class AccessLogTests(unittest.TestCase):
+    def test_every_site_and_the_default_logger_drop_headers_and_queries(self) -> None:
+        content = setup_caddy.generate_caddyfile(
+            [{"name": "a", "hostname": "a.example.internal", "port": 1}], Path("/c"), Path("/h")
+        )
+        self.assertIn("\tencode zstd gzip\n\timport portfolio_access_log\n", content)
+        self.assertIn("\tlog default {\n\t\tformat filter {", content)
+        self.assertEqual(content.count("request>headers delete"), 2)
+        self.assertIn("include http.stdlib", content)
+
+
 if __name__ == "__main__":
     unittest.main()

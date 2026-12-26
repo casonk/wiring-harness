@@ -1,0 +1,8 @@
+[Unit]
+Description=Compress, archive and expire access logs
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/wiring-harness/access-watch.env
+ExecStart=/usr/bin/python3 <repo>/scripts/access_watch.py maintain
+SyslogIdentifier=wiring-harness

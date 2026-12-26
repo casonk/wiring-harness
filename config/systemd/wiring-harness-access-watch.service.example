@@ -1,0 +1,8 @@
+[Unit]
+Description=Store access events and alert on unfamiliar ones
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/wiring-harness/access-watch.env
+ExecStart=/usr/bin/python3 <repo>/scripts/access_watch.py collect
+SyslogIdentifier=wiring-harness
