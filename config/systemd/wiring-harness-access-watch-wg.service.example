@@ -1,0 +1,16 @@
+# System unit: `wg show` needs CAP_NET_ADMIN. It runs only the system wg binary, never a script a user can
+# edit, and asks only for public keys, handshake times and endpoints (never `dump`, which holds private keys).
+[Unit]
+Description=Sample WireGuard peers for access-watch
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/wg show wg0 latest-handshakes
+ExecStart=/usr/bin/wg show wg0 endpoints
+SyslogIdentifier=access-watch-wg
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+LogLevelMax=info

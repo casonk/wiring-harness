@@ -76,6 +76,31 @@ CHROME_SNIPPET = (
     "\t}\n"
     "}"
 )
+# Every site logs each request to the journal for scripts/access_watch.py. Headers and query strings are
+# dropped: they carry tokens. A repo-owned drop-in joins in with `import portfolio_access_log`.
+LOG_FILTER = (
+    "\t\tformat filter {\n"
+    "\t\t\twrap json\n"
+    "\t\t\tfields {\n"
+    '\t\t\t\trequest>uri regexp "\\?.*" ""\n'
+    "\t\t\t\trequest>headers delete\n"
+    "\t\t\t\tresp_headers delete\n"
+    "\t\t\t}\n"
+    "\t\t}\n"
+)
+ACCESS_LOG_SNIPPET = (
+    "(portfolio_access_log) {\n"
+    "\tlog {\n"
+    "\t\toutput stderr\n"
+    + LOG_FILTER
+    + "\t}\n"
+    "\tlog_append client_fingerprint {http.request.tls.client.fingerprint}\n"
+    "}"
+)
+# Proxy errors log the whole request through the default logger, so it needs the same filter.
+DEFAULT_LOG = "\tlog default {\n" + LOG_FILTER + "\t}\n"
+# A refused client certificate never becomes a request; Go reports it only at debug level.
+HANDSHAKE_LOG = "\tlog handshake {\n\t\tlevel DEBUG\n\t\tinclude http.stdlib\n\t}\n"
 # Sites with `pin = true` ask the PIN gate (scripts/pin_gate.py, loopback only) before serving.
 PIN_GATE = os.environ.get("WH_PIN_GATE", "127.0.0.1:8781")
 TRACTION_CONTROL_SITES = REPO_ROOT.parent / "traction-control" / "scripts" / "portfolio_sites.py"
@@ -336,6 +361,7 @@ def _site_block(
         f"\t}}\n"
         f"\n"
         f"\tencode zstd gzip\n"
+        f"\timport portfolio_access_log\n"
         + handler
         + "\n"
         f"\theader {{\n"
@@ -401,10 +427,14 @@ def generate_caddyfile(
     return (
         "{\n"
         "\temail admin@example.com\n"
-        "}\n"
+        + DEFAULT_LOG
+        + HANDSHAKE_LOG
+        + "}\n"
         "\n"
         "# Snippet for repo-owned drop-ins: import portfolio_chrome <directory>\n"
         f"{CHROME_SNIPPET}\n"
+        "\n"
+        f"{ACCESS_LOG_SNIPPET}\n"
         "\n"
         "# Preserve repo-owned Caddy drop-ins for services that manage their own host blocks.\n"
         f"{DROPIN_IMPORT}\n"
