@@ -42,9 +42,15 @@ def test_failure_burst_and_unknown_signer():
     events = [aw.parse("web", handshake(missing), float(i)) for i in range(8)]
     assert len(aw.detect(events, {}, threshold=5, alerting=True)) == 1
     assert aw.detect(events[:4], {}, threshold=5, alerting=True) == []
-    forged = aw.parse("web", handshake("x509: certificate signed by unknown authority"), 1.0)
+    forged = aw.parse("web", handshake("tls: failed to verify certificate: x509: certificate signed by unknown authority"), 1.0)
     assert "unknown signer" in aw.detect([forged], {}, threshold=5, alerting=True)[0]
     assert aw.parse("web", handshake("EOF"), 1.0)["outcome"] == "info"
+
+
+def test_only_client_certificates_count_as_login_or_refusal():
+    redirect = {"logger": "http.log.access.log0", "request": {"client_ip": "127.0.0.1"}, "status": 308}
+    assert aw.parse("web", json.dumps(redirect), 1.0)["outcome"] == "info"
+    assert aw.parse("web", handshake("no certificate available for 'localhost'"), 1.0)["outcome"] == "info"
 
 
 def test_ssh_and_samba_parsing():
