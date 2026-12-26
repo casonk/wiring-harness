@@ -381,6 +381,8 @@ def collect(root: Path, state: dict, *, alerting: bool, threshold: int) -> list[
     cursors.update(advanced)
     alerts += detect(events, state, threshold=threshold, alerting=alerting)
     LOG.info("stored %d events, %d new alerts", len(events), len(alerts))
+    for line in alerts:
+        LOG.warning("alert: %s", line)
     return alerts
 
 

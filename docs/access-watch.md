@@ -23,6 +23,9 @@ Sent through shock-relay on Signal, Telegram and Gmail:
 Private addresses are remembered exactly; public ones by /24 (IPv6 /64). A new identity alerts once and is then
 familiar. If you do not recognise it, revoke it and run `access_watch.py forget <text>`.
 
+Each alert's text is also logged, so a message can be checked afterwards:
+`journalctl --user -u wiring-harness-access-watch.service -g alert:`.
+
 ## Install
 
 ```bash

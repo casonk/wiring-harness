@@ -96,7 +96,7 @@ def test_maintain_compresses_archives_and_expires(tmp_path):
     assert lzma.decompress((tmp_path / "archive" / "2027-01.jsonl.xz").read_bytes()) == b"2027-01-02\n2027-01-03\n"
 
 
-def test_collect_keeps_cursor_when_store_fails_and_reports_unreadable(tmp_path, monkeypatch):
+def test_collect_keeps_cursor_when_store_fails_and_reports_unreadable(tmp_path, monkeypatch, caplog):
     def journal(source, cursor):
         if source == "ssh":
             raise RuntimeError("denied")
@@ -113,3 +113,4 @@ def test_collect_keeps_cursor_when_store_fails_and_reports_unreadable(tmp_path, 
     state = {}
     alerts = aw.collect(tmp_path, state, alerting=True, threshold=5)
     assert any("cannot read the ssh" in line for line in alerts) and state["cursors"]["web"] == "web-1"
+    assert "alert: collector cannot read the ssh log" in caplog.text
