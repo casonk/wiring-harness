@@ -13,6 +13,9 @@ Records every connection to this host and alerts on unfamiliar ones.
 
 ## Alerts
 
+A web connection counts only when it carries a client certificate, and a refusal only when the client's certificate
+is missing or rejected. Plain-HTTP redirects and requests for names the server has no certificate for are only logged.
+
 Sent through shock-relay on Signal, Telegram and Gmail:
 
 - a successful connection from an identity and address not seen before (WireGuard: a new peer only, since peers roam);

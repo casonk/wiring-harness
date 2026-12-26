@@ -47,6 +47,12 @@ def test_failure_burst_and_unknown_signer():
     assert aw.parse("web", handshake("EOF"), 1.0)["outcome"] == "info"
 
 
+def test_only_client_certificates_count_as_login_or_refusal():
+    redirect = {"logger": "http.log.access.log0", "request": {"client_ip": "127.0.0.1"}, "status": 308}
+    assert aw.parse("web", json.dumps(redirect), 1.0)["outcome"] == "info"
+    assert aw.parse("web", handshake("no certificate available for 'localhost'"), 1.0)["outcome"] == "info"
+
+
 def test_ssh_and_samba_parsing():
     ok = aw.parse("ssh", "Accepted publickey for alice from 10.0.0.4 port 50 ssh2: ED25519 SHA256:abc", 1.0)
     assert (ok["outcome"], ok["who"], ok["address"]) == ("ok", "alice publickey SHA256:abc", "10.0.0.4")

@@ -42,6 +42,8 @@ FAILURE_WINDOW = 600
 FAILURE_COOLDOWN = 86400
 MAX_ALERT_LINES = 30
 
+# Only these refuse a client. "no certificate available" is our side lacking one for the name asked for.
+CLIENT_REFUSED = ("didn't provide a certificate", "failed to verify certificate")
 TLS_ERROR = re.compile(r"TLS handshake error from (\S+?):\d+: (.*)")
 SSH_OK = re.compile(r"Accepted (\S+) for (\S+) from (\S+) port \d+(?: ssh2(?:: \S+ (\S+))?)?")
 SSH_FAIL = re.compile(
@@ -108,14 +110,16 @@ def _parse_web(event: dict, message: str) -> None:
         tls = request.get("tls") or {}
         name = tls.get("client_common_name", "")
         fingerprint = str(data.get("client_fingerprint", ""))
+        who = f"{name} {fingerprint[:16]}".strip()
         event.update(
-            outcome="ok",
-            who=f"{name} {fingerprint[:16]}".strip(),
+            # A request without a client certificate (the plain-HTTP redirect) is nobody logging in.
+            outcome="ok" if who else "info",
+            who=who,
             address=request.get("client_ip") or request.get("remote_ip", ""),
         )
     elif found := TLS_ERROR.search(str(data.get("msg", ""))):
         address, reason = found.groups()
-        if "certificate" in reason:
+        if any(text in reason for text in CLIENT_REFUSED):
             event.update(outcome="fail", address=address.strip("[]"), who="rejected certificate")
             event["forged"] = "unknown authority" in reason
 
