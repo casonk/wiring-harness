@@ -56,6 +56,21 @@ if ! run /usr/bin/sudo /usr/bin/python3 "$REPO/scripts/setup_caddy.py" --provisi
     fail "Caddy provisioning failed; the previous Caddyfile is back"
 fi
 
+# 2b. Repo-owned drop-ins: their site blocks opt in with one line.
+for dropin in /etc/caddy/Caddyfile.d/*.caddy; do
+    [[ -f $dropin ]] || continue
+    /usr/bin/grep -q 'portfolio_access_log' "$dropin" && continue
+    /usr/bin/grep -qE '^\s*encode zstd gzip$' "$dropin" || { echo "warning: $dropin is not logged"; continue; }
+    run /usr/bin/sudo /usr/bin/cp -p "$dropin" "$dropin.bak-$stamp"
+    run /usr/bin/sudo /usr/bin/sed -i -E 's/^(\s*)encode zstd gzip$/&\n\1import portfolio_access_log/' "$dropin"
+    if ! run /usr/bin/sudo /usr/bin/caddy validate --config /etc/caddy/Caddyfile ||
+        ! run /usr/bin/sudo /usr/bin/systemctl restart caddy; then
+        run /usr/bin/sudo /usr/bin/cp -p "$dropin.bak-$stamp" "$dropin"
+        run /usr/bin/sudo /usr/bin/systemctl restart caddy
+        fail "could not add logging to $dropin; restored it"
+    fi
+done
+
 # 3. Samba: send authentication events to the journal.
 if /usr/bin/grep -q 'auth_json_audit' "$SMB"; then
     echo "samba: already logging authentication"
