@@ -29,6 +29,8 @@ familiar. If you do not recognise it, revoke it and run `access_watch.py forget 
 Each alert's text is also logged, so a message can be checked afterwards:
 `journalctl --user -u wiring-harness-access-watch.service -g alert:`.
 
+The state file also keeps the last 200 alerts and failures, which Clockwork's `/access` page shows.
+
 ## Install
 
 ```bash

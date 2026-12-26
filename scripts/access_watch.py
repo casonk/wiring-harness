@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 LOG = logging.getLogger("access_watch")
@@ -41,6 +42,7 @@ FIRST_RUN_SINCE = "-30 days"
 FAILURE_WINDOW = 600
 FAILURE_COOLDOWN = 86400
 MAX_ALERT_LINES = 30
+HISTORY_LIMIT = 200  # recent alerts and failures kept in the state file, for review pages
 
 # Only these refuse a client. "no certificate available" is our side lacking one for the name asked for.
 CLIENT_REFUSED = ("didn't provide a certificate", "failed to verify certificate")
@@ -187,6 +189,9 @@ def detect(events: list[dict], state: dict, *, threshold: int, alerting: bool) -
             known[key]["count"] += 1
         elif event["outcome"] == "fail":
             source, address = event["source"], event["address"]
+            history = state.setdefault("recent_failures", [])
+            history.append({"t": when, "source": source, "address": address, "who": event["who"]})
+            del history[:-HISTORY_LIMIT]
             bucket = f"{source}|{network(address)}"
             recent = [t for t in failures.get(bucket, []) if when - t < FAILURE_WINDOW] + [when]
             failures[bucket] = recent[-threshold:]
@@ -385,8 +390,11 @@ def collect(root: Path, state: dict, *, alerting: bool, threshold: int) -> list[
     cursors.update(advanced)
     alerts += detect(events, state, threshold=threshold, alerting=alerting)
     LOG.info("stored %d events, %d new alerts", len(events), len(alerts))
+    history = state.setdefault("alerts", [])
     for line in alerts:
         LOG.warning("alert: %s", line)
+        history.append({"t": time.time(), "text": line})
+    del history[:-HISTORY_LIMIT]
     return alerts
 
 

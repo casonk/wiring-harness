@@ -53,6 +53,13 @@ def test_only_client_certificates_count_as_login_or_refusal():
     assert aw.parse("web", handshake("no certificate available for 'localhost'"), 1.0)["outcome"] == "info"
 
 
+def test_recent_failures_are_kept_and_bounded():
+    state = {}
+    events = [aw.parse("web", handshake("tls: client didn't provide a certificate"), float(i)) for i in range(250)]
+    aw.detect(events, state, threshold=5, alerting=False)
+    assert len(state["recent_failures"]) == aw.HISTORY_LIMIT and state["recent_failures"][-1]["t"] == 249.0
+
+
 def test_ssh_and_samba_parsing():
     ok = aw.parse("ssh", "Accepted publickey for alice from 10.0.0.4 port 50 ssh2: ED25519 SHA256:abc", 1.0)
     assert (ok["outcome"], ok["who"], ok["address"]) == ("ok", "alice publickey SHA256:abc", "10.0.0.4")
@@ -120,3 +127,4 @@ def test_collect_keeps_cursor_when_store_fails_and_reports_unreadable(tmp_path, 
     alerts = aw.collect(tmp_path, state, alerting=True, threshold=5)
     assert any("cannot read the ssh" in line for line in alerts) and state["cursors"]["web"] == "web-1"
     assert "alert: collector cannot read the ssh log" in caplog.text
+    assert [a["text"] for a in state["alerts"]] == alerts
