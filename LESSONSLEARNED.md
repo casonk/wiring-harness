@@ -169,3 +169,6 @@ Tracked durable lessons for `wiring-harness`.
   resolve, and test the template. Give every fail-closed response a distinct, truthful reason: one "locked" message for a
   missing binary, a refusal and a locked vault sent the diagnosis down the wrong path twice. Diagnostics must not depend
   on `journalctl`: keep the file-logging option for macOS and Windows.
+- A Caddy per-site `log` filter covers only access lines. Proxy errors go to the default logger with full query
+  strings and custom token headers, so give `log default` the same filter and test with a fake secret against a
+  dead upstream.
