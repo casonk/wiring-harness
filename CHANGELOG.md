@@ -5,6 +5,7 @@ All notable changes to `wiring-harness` are documented here.
 ## Unreleased
 
 ### Added
+- Access watch logs the text of each alert it raises, not only the count.
 - Access watch: every web, SSH, Samba and WireGuard connection is recorded, unfamiliar ones raise alerts, and logs
   are compressed, archived and expired. See `docs/access-watch.md`.
 
