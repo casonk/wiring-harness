@@ -28,8 +28,8 @@ Mark items `[x]` when complete and move them to Done.
   this done when an old hash returns 404 here. Never push an old clone's
   history back. **Requires human:** file the GitHub Support request and confirm an old hash returns 404.
 
-- [ ] [manual:2026-12-26] **Access watch: private review page** — show last seen per identity (today:
-  `access_watch.py report`), and cover the paths it does not yet (mining proxy, torrent port, remote desktop).
+- [ ] [manual:2026-12-26] **Access watch: cover the remaining paths** — the mining proxy, torrent port, remote
+  desktop and local console logins are not recorded yet. (The review page is Clockwork's `/access`.)
 
 ## In Progress
 
