@@ -42,7 +42,7 @@ def test_failure_burst_and_unknown_signer():
     events = [aw.parse("web", handshake(missing), float(i)) for i in range(8)]
     assert len(aw.detect(events, {}, threshold=5, alerting=True)) == 1
     assert aw.detect(events[:4], {}, threshold=5, alerting=True) == []
-    forged = aw.parse("web", handshake("x509: certificate signed by unknown authority"), 1.0)
+    forged = aw.parse("web", handshake("tls: failed to verify certificate: x509: certificate signed by unknown authority"), 1.0)
     assert "unknown signer" in aw.detect([forged], {}, threshold=5, alerting=True)[0]
     assert aw.parse("web", handshake("EOF"), 1.0)["outcome"] == "info"
 
